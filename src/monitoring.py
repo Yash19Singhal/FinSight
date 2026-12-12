@@ -137,3 +137,94 @@ def compute_monitoring_summary(
         "has_ground_truth": has_gt,
         "ground_truth_metrics": gt_metrics,
     }
+
+
+def compute_comprehensive_drift(
+    reference_df: pd.DataFrame,
+    current_df: pd.DataFrame,
+    ref_probs: np.ndarray | None = None,
+    cur_probs: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """Compute numeric PSI/KS drift, categorical distribution drift, missingness drift, and prediction drift."""
+    numeric_cols = [
+        c for c in reference_df.columns
+        if c in current_df.columns and pd.api.types.is_numeric_dtype(reference_df[c])
+    ][:12]
+    categorical_cols = [
+        c for c in reference_df.columns
+        if c in current_df.columns and not pd.api.types.is_numeric_dtype(reference_df[c])
+    ][:8]
+
+    numeric_report = compute_drift_report(reference_df, current_df, numeric_cols=numeric_cols)
+    numeric_items = numeric_report.to_dict(orient="records") if not numeric_report.empty else []
+
+    categorical_items: list[dict[str, Any]] = []
+    for col in categorical_cols:
+        ref_vc = reference_df[col].fillna("MISSING").astype(str).value_counts(normalize=True)
+        cur_vc = current_df[col].fillna("MISSING").astype(str).value_counts(normalize=True)
+        all_cats = sorted(set(ref_vc.index) | set(cur_vc.index))
+        if len(all_cats) > 30:
+            continue
+        l1_shift = float(sum(abs(float(cur_vc.get(k, 0.0)) - float(ref_vc.get(k, 0.0))) for k in all_cats) / 2.0)
+        unseen_cats = [k for k in cur_vc.index if k not in ref_vc.index]
+        severity = "Significant Drift" if l1_shift >= 0.25 or len(unseen_cats) > 0 else ("Moderate Shift" if l1_shift >= 0.10 else "Stable")
+        categorical_items.append(
+            {
+                "Feature": col,
+                "Categories (Ref/Cur)": f"{len(ref_vc)} / {len(cur_vc)}",
+                "Total Variation Distance": round(l1_shift, 4),
+                "Unseen Categories": len(unseen_cats),
+                "Drift Warning": severity,
+                "Top Distribution": [
+                    {
+                        "category": k,
+                        "ref_pct": round(float(ref_vc.get(k, 0.0)) * 100, 2),
+                        "cur_pct": round(float(cur_vc.get(k, 0.0)) * 100, 2),
+                    }
+                    for k in all_cats[:8]
+                ],
+            }
+        )
+
+    missing_drift: list[dict[str, Any]] = []
+    for col in [c for c in reference_df.columns if c in current_df.columns][:15]:
+        ref_m = round(float(reference_df[col].isna().mean() * 100.0), 2)
+        cur_m = round(float(current_df[col].isna().mean() * 100.0), 2)
+        diff = round(abs(cur_m - ref_m), 2)
+        missing_drift.append(
+            {
+                "Feature": col,
+                "Ref Missing %": ref_m,
+                "Current Missing %": cur_m,
+                "Delta %": diff,
+                "Status": "Shift Detected" if diff >= 5.0 else "Stable",
+            }
+        )
+
+    prediction_drift: dict[str, Any] | None = None
+    if ref_probs is not None and cur_probs is not None and len(ref_probs) >= 10 and len(cur_probs) >= 5:
+        pred_psi = compute_psi(ref_probs, cur_probs)
+        ks_stat, ks_p = ks_2samp(ref_probs, cur_probs)
+        prediction_drift = {
+            "psi": pred_psi,
+            "ks_statistic": round(float(ks_stat), 4),
+            "ks_pvalue": round(float(ks_p), 4),
+            "ref_mean": round(float(np.mean(ref_probs)), 4),
+            "cur_mean": round(float(np.mean(cur_probs)), 4),
+            "status": classify_drift_status(pred_psi, float(ks_p)),
+        }
+
+    overall_status = "Stable"
+    statuses = [r["Drift Warning"] for r in numeric_items] + [r["Drift Warning"] for r in categorical_items]
+    if "Significant Drift" in statuses:
+        overall_status = "Significant Drift"
+    elif "Moderate Shift" in statuses:
+        overall_status = "Moderate Shift"
+
+    return {
+        "overall_data_drift_status": overall_status,
+        "numeric_drift": numeric_items,
+        "categorical_drift": categorical_items,
+        "missing_value_drift": missing_drift,
+        "prediction_drift": prediction_drift,
+    }

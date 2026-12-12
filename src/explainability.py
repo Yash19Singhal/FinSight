@@ -70,29 +70,40 @@ def _extract_positive_class_shap(values: Any, expected_value: Any) -> tuple[np.n
     return arr, base_val
 
 
-def _compute_shap_values(bundle: TrainedModelBundle, X_matrix: np.ndarray) -> tuple[np.ndarray, float | None]:
+def _unwrap_estimator(est: Any) -> Any:
+    """Extract underlying base estimator if wrapped in CalibratedClassifierCV."""
+    if hasattr(est, "calibrated_classifiers_") and est.calibrated_classifiers_:
+        inner = getattr(est.calibrated_classifiers_[0], "estimator", None)
+        if inner is not None:
+            return inner
+    return est
+
+
+def _compute_shap_values(bundle: Any, X_matrix: np.ndarray) -> tuple[np.ndarray, float | None]:
     """Compute positive-class SHAP values using an appropriate SHAP explainer."""
     if not SHAP_AVAILABLE:
         raise RuntimeError("SHAP library is not available.")
 
+    est = _unwrap_estimator(bundle.estimator)
     if bundle.model_name == MODEL_LOGISTIC_REGRESSION:
-        explainer = shap.LinearExplainer(bundle.estimator, bundle.X_train_sample)
+        explainer = shap.LinearExplainer(est, bundle.X_train_sample)
         raw_vals = explainer.shap_values(X_matrix)
         return _extract_positive_class_shap(raw_vals, getattr(explainer, "expected_value", None))
 
-    # Tree-based models (Random Forest, XGBoost)
-    explainer = shap.TreeExplainer(bundle.estimator)
+    # Tree-based models (Decision Tree, Random Forest, Gradient Boosting, XGBoost)
+    explainer = shap.TreeExplainer(est)
     raw_vals = explainer.shap_values(X_matrix, check_additivity=False)
     return _extract_positive_class_shap(raw_vals, getattr(explainer, "expected_value", None))
 
 
-def _intrinsic_global_importance(bundle: TrainedModelBundle) -> np.ndarray:
+def _intrinsic_global_importance(bundle: Any) -> np.ndarray:
     """Fallback global feature importance from model coefficients or tree importances."""
-    est = bundle.estimator
+    est = _unwrap_estimator(bundle.estimator)
     if hasattr(est, "feature_importances_"):
         return np.asarray(est.feature_importances_, dtype=float)
     if hasattr(est, "coef_"):
-        return np.abs(np.asarray(est.coef_[0], dtype=float))
+        coef = np.asarray(est.coef_, dtype=float)
+        return np.abs(coef[0] if coef.ndim > 1 else coef)
     return np.ones(len(bundle.feature_names_out), dtype=float) / max(1, len(bundle.feature_names_out))
 
 
@@ -150,9 +161,11 @@ def explain_single_prediction(
         is_shap = True
         method_label = "SHAP Local Feature Contributions"
     except Exception:
-        est = bundle.estimator
+        est = _unwrap_estimator(bundle.estimator)
         if hasattr(est, "coef_"):
-            contribs = np.asarray(est.coef_[0], dtype=float) * row_2d[0]
+            coef = np.asarray(est.coef_, dtype=float)
+            coef_1d = coef[0] if coef.ndim > 1 else coef
+            contribs = coef_1d * row_2d[0]
         else:
             # Signed mean-deviation weighted by global tree importance (transparent fallback, never labeled SHAP)
             bg_mean = np.mean(bundle.X_train_sample, axis=0)

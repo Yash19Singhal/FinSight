@@ -11,14 +11,24 @@ htmlcov/
 
 # Large datasets and trained model binaries
 *.csv
+*.xlsx
+*.parquet
 !tests/sample_*.csv
 data/*.csv
+data/*.xlsx
 data/*.parquet
 data/*.db
 *.sqlite
 *.db
 models/*.pkl
 models/*.joblib
+backend/storage/
+
+# Frontend / Node
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/.env*
 
 # Streamlit & Secrets
 .streamlit/secrets.toml

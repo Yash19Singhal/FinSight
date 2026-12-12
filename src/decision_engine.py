@@ -81,3 +81,77 @@ def apply_decision_thresholds(
         "low_threshold": low,
         "high_threshold": high,
     }
+
+
+def analyze_threshold_curve(
+    y_true: list[int] | Any,
+    y_prob: list[float] | Any,
+    amounts: list[float] | Any | None = None,
+    fp_cost: float = 15.0,
+    fn_cost: float = 500.0,
+    investigation_cost: float = 25.0,
+    low_threshold: float = DEFAULT_LOW_THRESHOLD,
+    risk_tolerance: float = 0.5,
+) -> dict[str, Any]:
+    """Sweep decision thresholds (0.05..0.95) against validation probabilities & business costs.
+
+    Returns threshold curve points, decision action counts (Approve/Review/Decline),
+    and the cost-optimal operating decline threshold.
+    """
+    import numpy as np
+    from sklearn.metrics import precision_score, recall_score
+
+    yt = np.asarray(y_true, dtype=int)
+    yp = np.clip(np.asarray(y_prob, dtype=float), 0.0, 1.0)
+    amt_arr = np.asarray(amounts, dtype=float) if amounts is not None else np.full(len(yt), float(fn_cost))
+
+    thresholds = np.round(np.arange(0.10, 0.96, 0.05), 2)
+    curve: list[dict[str, Any]] = []
+    best_row: dict[str, Any] | None = None
+
+    # Weight false-negative loss slightly higher when risk tolerance is low
+    fn_risk_multiplier = max(0.5, 1.5 - float(np.clip(risk_tolerance, 0.0, 1.0)))
+
+    for th in thresholds:
+        if th <= low_threshold:
+            continue
+        approve_mask = yp < low_threshold
+        review_mask = (yp >= low_threshold) & (yp < th)
+        decline_mask = yp >= th
+
+        # Fraud missed when approved -> full loss; when reviewed -> partial catch (35% escapes)
+        missed_approve = float(amt_arr[(yt == 1) & approve_mask].sum())
+        missed_review = float(amt_arr[(yt == 1) & review_mask].sum()) * 0.35
+        fn_loss = (missed_approve + missed_review) * fn_risk_multiplier
+
+        fp_decline = int(((yt == 0) & decline_mask).sum())
+        fp_review = int(((yt == 0) & review_mask).sum())
+        total_fp_cost = fp_decline * float(fp_cost) + fp_review * float(investigation_cost)
+        total_cost = round(fn_loss + total_fp_cost, 2)
+
+        pred_flag = (yp >= th).astype(int)
+        prec = float(precision_score(yt, pred_flag, zero_division=0))
+        rec = float(recall_score(yt, pred_flag, zero_division=0))
+
+        row = {
+            "threshold": float(th),
+            "approve_count": int(approve_mask.sum()),
+            "review_count": int(review_mask.sum()),
+            "decline_count": int(decline_mask.sum()),
+            "precision": round(prec, 4),
+            "recall": round(rec, 4),
+            "expected_fraud_loss": round(fn_loss, 2),
+            "operational_cost": round(total_fp_cost, 2),
+            "total_cost": total_cost,
+        }
+        curve.append(row)
+        if best_row is None or total_cost < best_row["total_cost"]:
+            best_row = row
+
+    return {
+        "curve": curve,
+        "recommended_threshold": best_row["threshold"] if best_row else DEFAULT_HIGH_THRESHOLD,
+        "recommended_summary": best_row,
+        "low_threshold": float(low_threshold),
+        "calibration_note": THRESHOLD_CALIBRATION_NOTE,
+    }
