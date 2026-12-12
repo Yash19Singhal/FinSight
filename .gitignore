@@ -1,0 +1,32 @@
+# Python & Environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Large datasets and trained model binaries
+*.csv
+!tests/sample_*.csv
+data/*.csv
+data/*.parquet
+data/*.db
+*.sqlite
+*.db
+models/*.pkl
+models/*.joblib
+
+# Streamlit & Secrets
+.streamlit/secrets.toml
+.env
+*.log
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
